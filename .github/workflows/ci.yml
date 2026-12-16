@@ -1,0 +1,64 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  lint-and-dry-run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install ansible-core ansible-lint
+      - name: Syntax check
+        run: |
+          ansible-playbook --syntax-check playbooks/patch.yml
+          ansible-playbook --syntax-check playbooks/java-upgrade.yml
+      - name: ansible-lint (production profile)
+        run: ansible-lint --profile production playbooks/ roles/
+      - name: Dry run of OS patching against the runner itself (--check)
+        # The system Python has python3-apt, which apt needs in check mode
+        run: >
+          ansible-playbook playbooks/patch.yml --check
+          -e target=local
+          -e ansible_python_interpreter=/usr/bin/python3
+
+  java-upgrade:
+    # Real run on the runner, which ships several Temurin JDKs:
+    # switch 17 -> 21, then prove that a failed health check rolls back.
+    runs-on: ubuntu-latest
+    env:
+      COMMON: >-
+        -e target=local
+        -e java_manage_repo=false
+        -e ansible_python_interpreter=/usr/bin/python3
+    steps:
+      - uses: actions/checkout@v5
+      - run: pip install ansible-core
+      - name: Show the installed JDKs
+        run: |
+          ls -1 /usr/lib/jvm
+          update-alternatives --list java
+      - name: Start from Java 17
+        run: |
+          sudo update-alternatives --set java "$(ls -d /usr/lib/jvm/temurin-17-jdk*/bin/java | head -1)"
+          java -version
+      - name: Major upgrade 17 -> 21
+        run: |
+          ansible-playbook playbooks/java-upgrade.yml $COMMON -e java_target_major=21
+          java -version 2>&1 | grep 'version "21\.'
+      - name: Minor bump on 21 is idempotent (no switch)
+        run: ansible-playbook playbooks/java-upgrade.yml $COMMON -e java_target_major=21
+      - name: Rollback when health checks fail (21 -> 17 attempt must end on 21)
+        run: |
+          if ansible-playbook playbooks/java-upgrade.yml $COMMON -e java_target_major=17 \
+               -e '{"java_health_urls": ["http://127.0.0.1:9/health"]}' \
+               -e java_health_retries=2 -e java_health_delay=1; then
+            echo "Expected the play to fail and roll back"; exit 1
+          fi
+          java -version 2>&1 | grep 'version "21\.'
+          echo "Rollback verified: still on Java 21"
