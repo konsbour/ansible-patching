@@ -1,0 +1,11 @@
+---
+# Rolling Java runtime upgrade with automatic rollback.
+#   -e java_target_major=21       same major as today = minor bump, new major = switch
+#   serial + max_fail_percentage: 0 -> the first host that fails (and rolls back) stops the run
+- name: Upgrade the Java runtime in rolling batches
+  hosts: "{{ target | default('all') }}"
+  become: true
+  serial: "{{ batch_size | default(1) }}"
+  max_fail_percentage: 0
+  roles:
+    - java
