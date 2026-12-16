@@ -1,0 +1,26 @@
+---
+- name: Find the root filesystem
+  ansible.builtin.set_fact:
+    os_patching_root_mount: "{{ ansible_facts['mounts'] | selectattr('mount', 'equalto', '/') | first }}"
+
+- name: Stop if the root filesystem is low on space
+  ansible.builtin.assert:
+    that:
+      - (os_patching_root_mount.size_available / 1048576) >= os_patching_min_free_mb
+    fail_msg: >-
+      Only {{ (os_patching_root_mount.size_available / 1048576) | int }} MB free on /,
+      need {{ os_patching_min_free_mb }} MB. Skipping this host.
+    success_msg: "{{ (os_patching_root_mount.size_available / 1048576) | int }} MB free on /"
+
+- name: Gather service states
+  ansible.builtin.service_facts:
+  when: os_patching_services | length > 0
+
+- name: Stop if a required service is not running before patching
+  ansible.builtin.assert:
+    that:
+      - (item ~ '.service') in ansible_facts['services']
+      - ansible_facts['services'][item ~ '.service']['state'] == 'running'
+    fail_msg: "{{ item }} is not running before patching; fix it first so post-checks are meaningful"
+    quiet: true
+  loop: "{{ os_patching_services }}"

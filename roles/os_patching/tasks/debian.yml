@@ -1,0 +1,17 @@
+---
+- name: Upgrade packages (apt)
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+    upgrade: "{{ 'dist' if os_patching_mode == 'all' else 'safe' }}"
+    autoremove: true
+  register: os_patching_result
+
+- name: Check whether a reboot is required
+  ansible.builtin.stat:
+    path: /var/run/reboot-required
+  register: os_patching_reboot_flag
+
+- name: Record reboot requirement
+  ansible.builtin.set_fact:
+    os_patching_reboot_required: "{{ os_patching_reboot_flag.stat.exists }}"

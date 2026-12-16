@@ -1,0 +1,23 @@
+---
+- name: Run pre-checks
+  ansible.builtin.import_tasks: precheck.yml
+
+- name: Patch Debian / Ubuntu hosts
+  ansible.builtin.include_tasks: debian.yml
+  when: ansible_facts['os_family'] == 'Debian'
+
+- name: Patch RHEL / Rocky / Alma hosts
+  ansible.builtin.include_tasks: redhat.yml
+  when: ansible_facts['os_family'] == 'RedHat'
+
+- name: Reboot if the OS requires it
+  ansible.builtin.reboot:
+    reboot_timeout: "{{ os_patching_reboot_timeout }}"
+    msg: "Reboot after OS patching (Ansible)"
+  when:
+    - os_patching_reboot_required | default(false) | bool
+    - os_patching_allow_reboot | bool
+    - ansible_connection != 'local'
+
+- name: Run post-checks
+  ansible.builtin.import_tasks: postcheck.yml

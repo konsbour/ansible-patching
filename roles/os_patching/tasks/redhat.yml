@@ -1,0 +1,24 @@
+---
+- name: Upgrade packages (dnf)  # noqa: package-latest  (patching means installing the latest versions)
+  ansible.builtin.dnf:
+    name: "*"
+    state: latest
+    security: "{{ os_patching_mode == 'security' }}"
+    update_cache: true
+  register: os_patching_result
+
+- name: Make sure needs-restarting is available
+  ansible.builtin.dnf:
+    name: dnf-utils
+    state: present
+
+- name: Check whether a reboot is required
+  # needs-restarting -r exits 1 when a reboot is needed, 0 when not
+  ansible.builtin.command: needs-restarting -r
+  register: os_patching_needs_restarting
+  changed_when: false
+  failed_when: os_patching_needs_restarting.rc not in [0, 1]
+
+- name: Record reboot requirement
+  ansible.builtin.set_fact:
+    os_patching_reboot_required: "{{ os_patching_needs_restarting.rc == 1 }}"

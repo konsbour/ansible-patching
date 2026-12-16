@@ -1,0 +1,30 @@
+---
+- name: Gather service states after patching
+  ansible.builtin.service_facts:
+  when: os_patching_services | length > 0
+
+- name: Check required services are running after patching
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['services'][item ~ '.service']['state'] == 'running'
+    fail_msg: "{{ item }} is not running after patching"
+    quiet: true
+  loop: "{{ os_patching_services }}"
+
+- name: Check health endpoints answer 200
+  ansible.builtin.uri:
+    url: "{{ item }}"
+    status_code: 200
+  check_mode: false   # read-only request, safe to run in --check too
+  register: os_patching_health
+  retries: 10
+  delay: 6
+  until: os_patching_health.status == 200
+  loop: "{{ os_patching_health_urls }}"
+
+- name: Summary
+  ansible.builtin.debug:
+    msg:
+      - "Packages changed: {{ os_patching_result.changed | default(false) }}"
+      - "Reboot required: {{ os_patching_reboot_required | default(false) }}"
+      - "Rebooted: {{ (os_patching_reboot_required | default(false) | bool) and (os_patching_allow_reboot | bool) and ansible_connection != 'local' }}"
