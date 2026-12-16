@@ -1,11 +1,25 @@
 ---
+# A mirror that is half-way through a sync can list a package it does not serve yet (HTTP 404).
+# If the first try fails, refresh the package lists and try again a few times.
 - name: Upgrade packages (apt)
-  ansible.builtin.apt:
-    update_cache: true
-    cache_valid_time: 3600
-    upgrade: "{{ 'dist' if os_patching_mode == 'all' else 'safe' }}"
-    autoremove: true
-  register: os_patching_result
+  block:
+    - name: Upgrade packages
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+        upgrade: "{{ 'dist' if os_patching_mode == 'all' else 'safe' }}"
+        autoremove: true
+      register: os_patching_result
+  rescue:
+    - name: Refresh package lists and retry the upgrade
+      ansible.builtin.apt:
+        update_cache: true
+        upgrade: "{{ 'dist' if os_patching_mode == 'all' else 'safe' }}"
+        autoremove: true
+      register: os_patching_result
+      retries: 3
+      delay: 30
+      until: os_patching_result is succeeded
 
 - name: Check whether a reboot is required
   ansible.builtin.stat:
