@@ -1,0 +1,21 @@
+---
+# Java major version every host should run (Eclipse Temurin JDK, 11 or newer).
+#   Same major as today  -> minor bump: the package is upgraded to the latest 21.0.x
+#   Different major      -> major upgrade: the new JDK is installed next to the old one
+#                           and the system default is switched with alternatives
+java_target_major: 21
+java_package: "temurin-{{ java_target_major }}-jdk"
+
+# Add the Adoptium package repository (set false if the hosts already have it)
+java_manage_repo: true
+
+# systemd services that run on Java and must be restarted after the switch
+java_services: []
+#   - tomcat
+#   - kafka
+
+# HTTP endpoints that must answer 200 once the services are back
+java_health_urls: []
+#   - http://localhost:8080/actuator/health
+java_health_retries: 10
+java_health_delay: 6
