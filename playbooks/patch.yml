@@ -1,0 +1,11 @@
+---
+# Rolling OS patching.
+#   serial: patch a few hosts at a time so the rest keep serving traffic
+#   max_fail_percentage: 0 -> stop the whole run as soon as one host fails
+- name: Patch servers in rolling batches
+  hosts: "{{ target | default('all') }}"
+  become: true
+  serial: "{{ batch_size | default(1) }}"
+  max_fail_percentage: 0
+  roles:
+    - os_patching
