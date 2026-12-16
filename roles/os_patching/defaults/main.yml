@@ -1,0 +1,20 @@
+---
+# "security" = only security updates (RHEL family) / normal upgrade (Debian family)
+# "all"      = every available package update
+os_patching_mode: all
+
+# Reboot automatically when the OS reports that one is needed
+os_patching_allow_reboot: true
+os_patching_reboot_timeout: 900
+
+# Pre-check: stop before patching if the root filesystem has less free space
+os_patching_min_free_mb: 1024
+
+# Services that must be running before patching and again after it
+os_patching_services: []
+#   - nginx
+#   - kafka
+
+# HTTP endpoints that must answer 200 after patching
+os_patching_health_urls: []
+#   - http://localhost:8080/actuator/health
