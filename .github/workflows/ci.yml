@@ -1,0 +1,26 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  lint-and-dry-run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ansible-core ansible-lint
+      - name: Syntax check
+        run: ansible-playbook --syntax-check playbooks/patch.yml
+      - name: ansible-lint (production profile)
+        run: ansible-lint --profile production playbooks/patch.yml roles/
+      - name: Dry run against the runner itself (--check)
+        # The system Python has python3-apt, which apt needs in check mode
+        run: >
+          ansible-playbook playbooks/patch.yml --check
+          -e target=local
+          -e ansible_python_interpreter=/usr/bin/python3
