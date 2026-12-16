@@ -1,0 +1,130 @@
+---
+- name: Record the Java binary currently behind /usr/bin/java
+  ansible.builtin.command: readlink -f /usr/bin/java
+  register: java_before_path
+  changed_when: false
+  failed_when: false
+
+- name: Record the current Java version
+  ansible.builtin.command: java -version
+  register: java_before_version
+  changed_when: false
+  failed_when: false
+
+- name: Remember the previous Java for rollback
+  ansible.builtin.set_fact:
+    java_previous_path: "{{ java_before_path.stdout | default('') }}"
+    java_previous_version: "{{ java_before_version.stderr_lines | default([]) | select('search', 'version') | first | default('none') }}"
+
+- name: Add the Adoptium repository (Debian / Ubuntu)
+  ansible.builtin.import_tasks: repo_debian.yml
+  when:
+    - java_manage_repo | bool
+    - ansible_facts['os_family'] == 'Debian'
+
+- name: Add the Adoptium repository (RHEL / Rocky / Alma)
+  ansible.builtin.import_tasks: repo_redhat.yml
+  when:
+    - java_manage_repo | bool
+    - ansible_facts['os_family'] == 'RedHat'
+
+- name: Install or upgrade the target JDK (minor bump within the major)  # noqa: package-latest  (patching means the latest build of this major)
+  ansible.builtin.package:
+    name: "{{ java_package }}"
+    state: latest
+  register: java_package_result
+
+- name: Find the target JDK directory
+  ansible.builtin.find:
+    paths: /usr/lib/jvm
+    patterns: "temurin-{{ java_target_major }}-jdk*"
+    file_type: directory
+  register: java_target_dirs
+
+- name: Stop if the target JDK is not installed
+  ansible.builtin.assert:
+    that: java_target_dirs.matched > 0
+    fail_msg: "No /usr/lib/jvm/temurin-{{ java_target_major }}-jdk* directory after installing {{ java_package }}"
+    quiet: true
+
+- name: Set the path of the target java binary
+  ansible.builtin.set_fact:
+    java_target_path: "{{ (java_target_dirs.files | map(attribute='path') | sort | first) ~ '/bin/java' }}"
+
+- name: Resolve the real path of the target java binary
+  ansible.builtin.command:
+    argv: [readlink, -f, "{{ java_target_path }}"]
+  register: java_target_real
+  changed_when: false
+
+- name: Switch, restart and verify, or roll back
+  block:
+    - name: Point /usr/bin/java to the target JDK
+      ansible.builtin.command:
+        argv:
+          - "{{ 'update-alternatives' if ansible_facts['os_family'] == 'Debian' else 'alternatives' }}"
+          - --set
+          - java
+          - "{{ java_target_path }}"
+      when: java_previous_path != java_target_real.stdout
+      changed_when: true
+      register: java_switch
+
+    - name: Restart the Java services
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: restarted
+      loop: "{{ java_services }}"
+      when: java_switch is changed or java_package_result is changed
+
+    - name: Check health endpoints answer 200
+      ansible.builtin.uri:
+        url: "{{ item }}"
+        status_code: 200
+      register: java_health
+      retries: "{{ java_health_retries }}"
+      delay: "{{ java_health_delay }}"
+      until: java_health.status == 200
+      loop: "{{ java_health_urls }}"
+
+    - name: Read the Java version now in use
+      ansible.builtin.command: java -version
+      register: java_after_version
+      changed_when: false
+
+    - name: Verify the expected major version is active
+      ansible.builtin.assert:
+        that: ('version "' ~ java_target_major ~ '.') in java_after_version.stderr
+        fail_msg: "Expected Java {{ java_target_major }}, got: {{ java_after_version.stderr }}"
+        quiet: true
+
+  rescue:
+    - name: Roll back /usr/bin/java to the previous JDK
+      ansible.builtin.command:
+        argv:
+          - "{{ 'update-alternatives' if ansible_facts['os_family'] == 'Debian' else 'alternatives' }}"
+          - --set
+          - java
+          - "{{ java_previous_path }}"
+      when: java_previous_path | length > 0
+      changed_when: true
+
+    - name: Restart the Java services on the previous JDK
+      ansible.builtin.systemd_service:
+        name: "{{ item }}"
+        state: restarted
+      loop: "{{ java_services }}"
+
+    - name: Report the rollback and stop this host
+      ansible.builtin.fail:
+        msg: >-
+          Java {{ java_target_major }} failed its checks on {{ inventory_hostname }}.
+          Rolled back to {{ java_previous_path }} ({{ java_previous_version }}).
+
+- name: Summary
+  ansible.builtin.debug:
+    msg:
+      - "Before: {{ java_previous_version }}"
+      - "After:  {{ java_after_version.stderr_lines | default([]) | select('search', 'version') | first | default('unchanged') }}"
+      - "JDK package changed: {{ java_package_result is changed }}"
+      - "Default java switched: {{ java_switch is changed }}"

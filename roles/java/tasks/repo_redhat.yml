@@ -1,0 +1,16 @@
+---
+- name: Pick the Adoptium distribution name (Adoptium uses "rhel" for RHEL and its rebuilds)
+  ansible.builtin.set_fact:
+    java_adoptium_distro: "{{ java_adoptium_distro_map.get(ansible_facts['distribution'] | lower, ansible_facts['distribution'] | lower) }}"
+  vars:
+    java_adoptium_distro_map:
+      redhat: rhel
+      almalinux: rhel
+
+- name: Add the Adoptium yum repository
+  ansible.builtin.yum_repository:
+    name: adoptium
+    description: Eclipse Temurin (Adoptium)
+    baseurl: "https://packages.adoptium.net/artifactory/rpm/{{ java_adoptium_distro }}/$releasever/$basearch"
+    gpgcheck: true
+    gpgkey: https://packages.adoptium.net/artifactory/api/gpg/key/public
