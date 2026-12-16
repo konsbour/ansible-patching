@@ -1,16 +1,24 @@
 ---
-- name: Find the root filesystem
+# df works the same on VMs, bare metal and containers; ansible_mounts has no "/" entry
+# when the root filesystem is an overlay (for example inside a container)
+- name: Measure free space on /
+  ansible.builtin.command: df -Pk /
+  register: os_patching_df
+  changed_when: false
+  check_mode: false
+
+- name: Read free megabytes on /
   ansible.builtin.set_fact:
-    os_patching_root_mount: "{{ ansible_facts['mounts'] | selectattr('mount', 'equalto', '/') | first }}"
+    os_patching_root_free_mb: "{{ (os_patching_df.stdout_lines[-1].split()[3] | int) // 1024 }}"
 
 - name: Stop if the root filesystem is low on space
   ansible.builtin.assert:
     that:
-      - (os_patching_root_mount.size_available / 1048576) >= os_patching_min_free_mb
+      - os_patching_root_free_mb | int >= os_patching_min_free_mb
     fail_msg: >-
-      Only {{ (os_patching_root_mount.size_available / 1048576) | int }} MB free on /,
+      Only {{ os_patching_root_free_mb }} MB free on /,
       need {{ os_patching_min_free_mb }} MB. Skipping this host.
-    success_msg: "{{ (os_patching_root_mount.size_available / 1048576) | int }} MB free on /"
+    success_msg: "{{ os_patching_root_free_mb }} MB free on /"
 
 - name: Gather service states
   ansible.builtin.service_facts:
