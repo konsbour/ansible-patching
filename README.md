@@ -2,9 +2,33 @@
 
 [![ci](https://github.com/konsbour/ansible-patching/actions/workflows/ci.yml/badge.svg)](https://github.com/konsbour/ansible-patching/actions/workflows/ci.yml)
 
-Rolling OS patching for Linux servers with Ansible. Works on **Debian/Ubuntu (apt)** and **RHEL/Rocky/Alma (dnf)**, patches a few hosts at a time, checks each host before and after patching, and reboots only when the OS says it is needed.
+Two rolling playbooks for Linux servers, for **Debian/Ubuntu (apt)** and **RHEL/Rocky/Alma (dnf)**:
 
-## What a run does, per host
+- **`patch.yml`**: OS patching, a few hosts at a time, with checks before and after, rebooting only when the OS says it is needed.
+- **`java-upgrade.yml`**: Java runtime upgrades (Eclipse Temurin JDK), both **minor bumps** (21.0.x → latest 21.0.y) and **major upgrades** (17 → 21), with service restarts, health checks and **automatic rollback**.
+
+CI runs the Java playbook for real on a GitHub Actions runner, including a forced rollback.
+
+## Layout
+
+```
+ansible.cfg
+inventory/hosts.example.ini      # copy to hosts.ini with your own servers
+playbooks/patch.yml              # rolling OS patching: serial + max_fail_percentage
+playbooks/java-upgrade.yml       # rolling Java runtime upgrade with rollback
+roles/java/                      # install/upgrade Temurin, switch alternatives, verify or roll back
+roles/os_patching/
+  defaults/main.yml              # all variables with their defaults
+  tasks/main.yml                 # order: precheck -> patch -> reboot -> postcheck
+  tasks/precheck.yml
+  tasks/debian.yml
+  tasks/redhat.yml
+  tasks/postcheck.yml
+```
+
+## OS patching: `patch.yml`
+
+### What a run does, per host
 
 ```mermaid
 flowchart TD
@@ -24,22 +48,7 @@ flowchart TD
 
 Hosts are patched in batches (`serial`). With `max_fail_percentage: 0`, the first failed host stops the whole run, so a bad update never reaches the rest of the fleet.
 
-## Layout
-
-```
-ansible.cfg
-inventory/hosts.example.ini      # copy to hosts.ini with your own servers
-playbooks/patch.yml              # rolling play: serial + max_fail_percentage
-roles/os_patching/
-  defaults/main.yml              # all variables with their defaults
-  tasks/main.yml                 # order: precheck -> patch -> reboot -> postcheck
-  tasks/precheck.yml
-  tasks/debian.yml
-  tasks/redhat.yml
-  tasks/postcheck.yml
-```
-
-## Usage
+### Usage
 
 ```bash
 cp inventory/hosts.example.ini inventory/hosts.ini     # add your servers
@@ -59,7 +68,7 @@ ansible-playbook -i inventory/hosts.ini playbooks/patch.yml \
 
 `--limit app-01.example.internal` patches a single host.
 
-## Variables
+### Variables
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -72,7 +81,7 @@ ansible-playbook -i inventory/hosts.ini playbooks/patch.yml \
 | `os_patching_services` | `[]` | systemd services that must be running before and after |
 | `os_patching_health_urls` | `[]` | URLs that must return HTTP 200 after patching (retried 10 times) |
 
-## Example output
+### Example output
 
 From a `--check` run against `localhost` (Ubuntu):
 
@@ -98,16 +107,54 @@ ok: [localhost] => {
 
 The play passes `ansible-lint` on the `production` profile.
 
-## Design notes
+### Design notes
 
 - **Pre-checks before changes.** If a service is already down before patching, the post-check cannot tell whether patching broke it, so the run stops first.
 - **Reboot only when needed.** Debian/Ubuntu signals it with `/var/run/reboot-required`; on RHEL `needs-restarting -r` exits `1`.
 - **`localhost` is never rebooted**, so the control node can be tested safely.
 - **`package-latest` lint rule is suppressed** on the dnf task on purpose: installing the latest versions is the goal of patching.
 
+## Java runtime upgrades: `java-upgrade.yml`
+
+```mermaid
+flowchart TD
+    A[Record current /usr/bin/java<br/>and java -version] --> B[Install or upgrade<br/>temurin-N-jdk to the latest build]
+    B --> C{Target JDK already<br/>the default?}
+    C -->|no| D[alternatives --set java<br/>to the target JDK]
+    C -->|yes| E
+    D --> E[Restart Java services]
+    E --> F[Health URLs return 200?<br/>java -version shows N?]
+    F -->|yes| G[Summary]
+    F -->|no| R[Rollback: alternatives --set java<br/>to the previous JDK, restart services,<br/>fail the host and stop the run]
+```
+
+- **Minor bump**: run with the major you already have (`-e java_target_major=21`). The package goes to the latest 21.0.x build; the default `java` does not change; services restart only if the package changed.
+- **Major upgrade**: run with a new major (`-e java_target_major=21` on hosts that run 17). The new JDK is installed **next to** the old one, so rolling back is just switching the `alternatives` link back, with no package downgrade.
+- **Rollback** is an Ansible `block` / `rescue`: if a service fails to restart, a health URL does not return 200, or `java -version` is not the expected major, the host goes back to its previous JDK and the play stops (`max_fail_percentage: 0`), so the other hosts are not touched.
+
+```bash
+# Minor bump of Java 21 on the app servers, one host at a time
+ansible-playbook -i inventory/hosts.ini playbooks/java-upgrade.yml -e target=app_servers -e java_target_major=21 \
+  -e '{"java_services": ["tomcat"], "java_health_urls": ["http://localhost:8080/actuator/health"]}'
+
+# Major upgrade 17 -> 21, dry run first
+ansible-playbook -i inventory/hosts.ini playbooks/java-upgrade.yml -e target=app_servers -e java_target_major=21 --check
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `java_target_major` | `21` | Java major every host should run (11 or newer) |
+| `java_package` | `temurin-{{ java_target_major }}-jdk` | Package to install or upgrade |
+| `java_manage_repo` | `true` | Add the Adoptium apt/yum repository |
+| `java_services` | `[]` | systemd services to restart after the change |
+| `java_health_urls` | `[]` | URLs that must return 200 after the restart |
+| `java_health_retries` / `java_health_delay` | `10` / `6` | How long to wait for the health URLs |
+
+**Tested in CI** on a real runner ([workflow](.github/workflows/ci.yml), job `java-upgrade`): start on Java 17, upgrade to 21 and check `java -version`, run again to prove a minor run is idempotent, then attempt 21 → 17 with an unreachable health URL and check the host is still on 21 afterwards.
+
 ## Scope
 
-This playbook covers **OS package patching** (security and minor updates). Major application upgrades, for example moving a Java application server to a new major version, need their own playbook with a backup, a config migration step and a rollback path.
+`patch.yml` covers **OS package patching**. Java runtimes are handled by `java-upgrade.yml`. Upgrading an application itself (for example a new release of an application server) needs its own playbook with a backup, a config migration step and a rollback path.
 
 ## Next steps
 
